@@ -1,0 +1,24 @@
+# Зависимости
+node_modules/
+
+# Переменные окружения с секретами (пароли БД, JWT_SECRET)
+.env
+.env.local
+.env.*.local
+
+# Сборка фронтенда
+dist/
+dist-ssr/
+
+# Логи
+*.log
+npm-debug.log*
+
+# Системные / редактор
+.DS_Store
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
+# Локальные настройки Claude
+.claude/
