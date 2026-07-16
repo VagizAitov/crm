@@ -31,7 +31,6 @@ export async function listTasks(req, res) {
   try {
     const { id, role } = req.user;
     if (role === 'admin') {
-      // Курсорная пагинация (beforeId) для «бесконечной» подгрузки на фронте.
       const limit = Math.min(Number(req.query.limit) || 50, 100);
       const beforeId = Number(req.query.beforeId) || null;
       const params = [];

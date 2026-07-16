@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api/client';
 import { getErrorMessage } from '../api/errors';
-import { ACTION_LABELS, type LogEntry } from '../types';
+import { ACTION_LABELS, describeLog, type LogEntry } from '../types';
 
 export function Logs() {
   const [logs, setLogs] = useState<LogEntry[]>([]);
@@ -29,7 +29,7 @@ export function Logs() {
           <thead>
             <tr>
               <th>Действие</th>
-              <th>Объект</th>
+              <th>Детали</th>
               <th>Время</th>
             </tr>
           </thead>
@@ -37,9 +37,7 @@ export function Logs() {
             {logs.map((log) => (
               <tr key={log.id}>
                 <td>{ACTION_LABELS[log.action] || log.action}</td>
-                <td className="muted">
-                  {log.entity ? `${log.entity} #${log.entity_id ?? ''}` : '—'}
-                </td>
+                <td className="muted">{describeLog(log)}</td>
                 <td>{new Date(log.created_at).toLocaleString('ru-RU')}</td>
               </tr>
             ))}

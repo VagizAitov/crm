@@ -5,6 +5,7 @@ import 'dotenv/config';
 import authRoutes from './routes/authRoutes.js';
 import taskRoutes from './routes/taskRoutes.js';
 import logRoutes from './routes/logRoutes.js';
+import statsRoutes from './routes/statsRoutes.js';
 
 const app = express();
 
@@ -16,6 +17,7 @@ app.get('/api/health', (req, res) => res.json({ ok: true }));
 app.use('/api/auth', authRoutes);
 app.use('/api/tasks', taskRoutes);
 app.use('/api/logs', logRoutes);
+app.use('/api/stats', statsRoutes);
 
 // Обработчик несуществующих маршрутов
 app.use((req, res) => {

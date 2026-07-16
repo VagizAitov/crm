@@ -2,6 +2,7 @@ import { Link, Outlet, useNavigate } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
 import { useTheme } from '../theme/ThemeContext';
 import { ROLE_LABELS } from '../types';
+import { ActivityLogger } from './ActivityLogger';
 
 export function Layout() {
   const { user, logout } = useAuth();
@@ -15,6 +16,7 @@ export function Layout() {
 
   return (
     <div className="app">
+      <ActivityLogger />
       <header className="topbar">
         <nav className="nav">
           <Link to="/" className="brand">CRM</Link>
