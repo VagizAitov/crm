@@ -6,7 +6,7 @@ interface AuthContextValue {
   user: User | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<void>;
-  register: (name: string, email: string, password: string, role: Role) => Promise<void>;
+  register: (name: string, email: string, password: string, role: Role, invitation?: string) => Promise<void>;
   updateProfile: (name: string, email: string) => Promise<void>;
   changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
   logout: () => void;
@@ -16,15 +16,12 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !!localStorage.getItem(TOKEN_KEY));
 
   // При старте: если есть токен — подтягиваем текущего пользователя.
   useEffect(() => {
     const token = localStorage.getItem(TOKEN_KEY);
-    if (!token) {
-      setLoading(false);
-      return;
-    }
+    if (!token) return;
     api
       .get('/auth/me')
       .then((res) => setUser(res.data.user))
@@ -38,8 +35,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(res.data.user);
   }
 
-  async function register(name: string, email: string, password: string, role: Role) {
-    const res = await api.post('/auth/register', { name, email, password, role });
+  async function register(name: string, email: string, password: string, role: Role, invitation?: string) {
+    const res = await api.post('/auth/register', { name, email, password, role, invitation });
     localStorage.setItem(TOKEN_KEY, res.data.token);
     setUser(res.data.user);
   }

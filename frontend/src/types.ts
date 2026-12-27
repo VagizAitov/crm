@@ -1,5 +1,5 @@
 export type Role = 'creator' | 'executor' | 'client' | 'admin';
-export type TaskStatus = 'new' | 'in_progress' | 'done';
+export type TaskStatus = 'new' | 'in_progress' | 'waiting' | 'review' | 'done';
 export type TaskPriority = 'low' | 'medium' | 'high';
 
 export interface User {
@@ -18,6 +18,13 @@ export interface Task {
   creator_id: number;
   assignee_id: number | null;
   client_id: number | null;
+  customer_id: number | null;
+  due_date: string | null;
+  today: string;
+  allowed: TaskStatus[];
+  version: number;
+  manages: boolean;
+  canDelete: boolean;
   creator_name: string;
   assignee_name: string | null;
   client_name: string | null;
@@ -25,7 +32,22 @@ export interface Task {
   updated_at: string;
 }
 
+export interface Contact {
+  id: number;
+  name: string;
+  email: string | null;
+  phone: string | null;
+  notes: string | null;
+  owner_id: number | null;
+  owner_name: string | null;
+  company_id?: number | null;
+  company_name?: string | null;
+  user_id?: number | null;
+  expires_at?: string | null;
+}
+
 export interface Comment {
+  internal: number;
   id: number;
   body: string;
   created_at: string;
@@ -55,6 +77,8 @@ export const ROLE_LABELS: Record<Role, string> = {
 export const STATUS_LABELS: Record<TaskStatus, string> = {
   new: 'Новая',
   in_progress: 'В работе',
+  waiting: 'Ожидает клиента',
+  review: 'На проверке',
   done: 'Выполнена',
 };
 
@@ -75,6 +99,10 @@ export interface DailyPoint {
 }
 
 export interface Stats {
+  workload: CategoryPoint[];
+  replySeconds: number | null;
+  timed: number;
+  onTime: number;
   totals: {
     totalTasks: number;
     doneTasks: number;
@@ -100,6 +128,8 @@ export interface Stats {
 }
 
 export const ACTION_LABELS: Record<string, string> = {
+  create_contact: 'Новая карточка',
+  edit_contact: 'Изменение карточки',
   register: 'Регистрация',
   login: 'Вход',
   create_task: 'Создание заявки',
@@ -116,6 +146,9 @@ export const ACTION_LABELS: Record<string, string> = {
 const PATH_LABELS: { test: RegExp; label: string }[] = [
   { test: /^\/$/, label: 'Заявки' },
   { test: /^\/tasks\/\d+/, label: 'Карточка заявки' },
+  { test: /^\/customers/, label: 'Клиенты' },
+  { test: /^\/companies/, label: 'Компании' },
+  { test: /^\/notifications/, label: 'Уведомления' },
   { test: /^\/logs/, label: 'Журнал действий' },
   { test: /^\/profile/, label: 'Профиль' },
   { test: /^\/admin/, label: 'Админ-панель' },

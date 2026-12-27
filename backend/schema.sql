@@ -1,5 +1,5 @@
 -- Схема базы данных CRM
--- Выполняется автоматически через `npm run init-db`, либо вручную в phpMyAdmin.
+-- Базовая схема. npm run init-db также применяет crm2.sql и обновляет существующие таблицы.
 
 CREATE DATABASE IF NOT EXISTS crm CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 USE crm;
@@ -7,7 +7,7 @@ USE crm;
 -- Пользователи с ролями:
 --   creator  — постановщик (создаёт заявки)
 --   executor — исполнитель (выполняет)
---   client   — клиент (только просмотр своей заявки + комментарии)
+--   client   — клиент (личный кабинет и собственные заявки)
 --   admin    — администратор (полный доступ ко всем заявкам и логам)
 CREATE TABLE IF NOT EXISTS users (
   id            INT AUTO_INCREMENT PRIMARY KEY,
@@ -55,12 +55,6 @@ CREATE TABLE IF NOT EXISTS action_logs (
   entity_id  INT NULL,
   details    JSON NULL,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_logs_created (created_at),
   CONSTRAINT fk_logs_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB;
-
-CREATE INDEX idx_tasks_creator  ON tasks(creator_id);
-CREATE INDEX idx_tasks_assignee ON tasks(assignee_id);
-CREATE INDEX idx_tasks_client   ON tasks(client_id);
-CREATE INDEX idx_comments_task  ON comments(task_id);
-CREATE INDEX idx_logs_user      ON action_logs(user_id);
-CREATE INDEX idx_logs_created   ON action_logs(created_at);

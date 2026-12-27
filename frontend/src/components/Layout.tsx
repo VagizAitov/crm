@@ -4,9 +4,12 @@ import { useTheme } from '../theme/ThemeContext';
 import { ROLE_LABELS } from '../types';
 import { ActivityLogger } from './ActivityLogger';
 
+import { useNotifications } from '../api/useNotifications';
+
 export function Layout() {
   const { user, logout } = useAuth();
   const { theme, toggle } = useTheme();
+  const unread = useNotifications().items?.filter(item => !item.is_read).length;
   const navigate = useNavigate();
 
   function handleLogout() {
@@ -21,6 +24,11 @@ export function Layout() {
         <nav className="nav">
           <Link to="/" className="brand">CRM</Link>
           <Link to="/">Заявки</Link>
+          {(user?.role === 'creator' || user?.role === 'admin') && <>
+            <Link to="/customers">Клиенты</Link>
+            <Link to="/companies">Компании</Link>
+          </>}
+          <Link to="/notifications">Уведомления {unread ? <strong className="count">{unread}</strong> : null}</Link>
           <Link to="/logs">Логи</Link>
           {user?.role === 'admin' && <Link to="/admin">Админ-панель</Link>}
           <Link to="/profile">Профиль</Link>

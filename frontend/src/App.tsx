@@ -8,6 +8,8 @@ import { TaskDetail } from './pages/TaskDetail';
 import { Logs } from './pages/Logs';
 import { Profile } from './pages/Profile';
 import { Admin } from './pages/Admin';
+import { Contacts } from './pages/Contacts';
+import { Notifications } from './pages/Notifications';
 import './App.css';
 
 function App() {
@@ -24,6 +26,9 @@ function App() {
       >
         <Route path="/" element={<Tasks />} />
         <Route path="/tasks/:id" element={<TaskDetail />} />
+        <Route path="/customers/:id?" element={<Contacts directory="customers" />} />
+        <Route path="/companies/:id?" element={<Contacts directory="companies" />} />
+        <Route path="/notifications" element={<Notifications />} />
         <Route path="/logs" element={<Logs />} />
         <Route path="/profile" element={<Profile />} />
         <Route

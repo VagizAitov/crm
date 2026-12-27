@@ -1,314 +1,211 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { api } from '../api/client';
+import { useResource } from '../api/useResource';
 import { getErrorMessage } from '../api/errors';
 import { useAuth } from '../auth/AuthContext';
-import {
-  PRIORITY_LABELS,
-  ROLE_LABELS,
-  STATUS_LABELS,
-  type Comment,
-  type Task,
-  type TaskPriority,
-  type TaskStatus,
-  type User,
-} from '../types';
+import { TaskForm } from '../components/TaskForm';
+import { PRIORITY_LABELS, ROLE_LABELS, STATUS_LABELS, type Comment, type Task, type TaskStatus } from '../types';
+
+interface Attachment { id: number; name: string; size: number; user_name: string }
+interface Item { id: number; title: string; checked: number }
+interface Event {
+  id: number;
+  kind: string;
+  user_name: string;
+  created_at: string;
+  details: string | Record<string, unknown>;
+}
+interface Activity { events: Event[]; files: Attachment[]; checklist: Item[] }
+
+const labels: Record<string, string> = {
+  title: 'Название', description: 'Описание', priority: 'Приоритет', status: 'Статус',
+  customer_id: 'Клиент', assignee_id: 'Исполнитель', due_date: 'Срок',
+};
+const eventLabels: Record<string, string> = {
+  created: 'Создана заявка', comment: 'Добавлен комментарий', file: 'Добавлен файл',
+  item: 'Добавлен пункт', checked: 'Выполнен пункт', unchecked: 'Возвращён пункт', removed: 'Удалён пункт',
+};
+
+function eventText(event: Event) {
+  const details = typeof event.details === 'string' ? JSON.parse(event.details) : event.details;
+  if (event.kind !== 'changed') return [eventLabels[event.kind], details.title, details.name].filter(Boolean).join(' · ');
+  return Object.entries(details).map(([field, change]) => {
+    const { from, to } = change as { from: string; to: string };
+    const format = (value: string) => {
+      if (!value) return '—';
+      if (field === 'status') return STATUS_LABELS[value as TaskStatus];
+      if (field === 'priority') return PRIORITY_LABELS[value as keyof typeof PRIORITY_LABELS];
+      return value;
+    };
+    return field === 'description' ? 'Изменено описание' : labels[field] + ' · ' + format(from) + ' → ' + format(to);
+  }).join('\n');
+}
 
 export function TaskDetail() {
-  const { id } = useParams<{ id: string }>();
+  const { id } = useParams();
+  return <Detail key={id} path={'/tasks/' + id} />;
+}
+
+function Detail({ path }: { path: string }) {
   const { user } = useAuth();
   const navigate = useNavigate();
-
-  const [task, setTask] = useState<Task | null>(null);
-  const [comments, setComments] = useState<Comment[]>([]);
-  const [executors, setExecutors] = useState<User[]>([]);
-  const [clients, setClients] = useState<User[]>([]);
-  const [newComment, setNewComment] = useState('');
-  const [error, setError] = useState('');
-  const [loading, setLoading] = useState(true);
+  const current = useResource<{ task: Task }>(path);
+  const comments = useResource<{ comments: Comment[] }>(path + '/comments');
+  const activity = useResource<Activity>(path + '/activity');
   const [editing, setEditing] = useState(false);
-
-  const isExecutor = user?.role === 'executor';
-  // Постановщик управляет только своими заявками.
-  const isOwner = user?.role === 'creator' && task?.creator_id === user?.id;
-
-  async function load() {
-    try {
-      const [taskRes, commentsRes] = await Promise.all([
-        api.get(`/tasks/${id}`),
-        api.get(`/tasks/${id}/comments`),
-      ]);
-      setTask(taskRes.data.task);
-      setComments(commentsRes.data.comments);
-    } catch (err) {
-      setError(getErrorMessage(err));
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  useEffect(() => {
-    load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id]);
-
-  // Постановщику нужны списки исполнителей/клиентов для формы редактирования.
-  useEffect(() => {
-    if (user?.role !== 'creator') return;
-    api.get('/auth/users').then((res) => {
-      const users: User[] = res.data.users;
-      setExecutors(users.filter((u) => u.role === 'executor'));
-      setClients(users.filter((u) => u.role === 'client'));
-    });
-  }, [user]);
-
-  async function handleStatusChange(status: TaskStatus) {
-    setError('');
-    try {
-      const res = await api.patch(`/tasks/${id}`, { status });
-      setTask(res.data.task);
-    } catch (err) {
-      setError(getErrorMessage(err));
-    }
-  }
-
-  async function handleDelete() {
-    if (!task || !window.confirm(`Удалить заявку «${task.title}»?`)) return;
-    setError('');
-    try {
-      await api.delete(`/tasks/${id}`);
-      navigate('/');
-    } catch (err) {
-      setError(getErrorMessage(err));
-    }
-  }
-
-  async function handleAddComment(e: FormEvent) {
-    e.preventDefault();
-    if (!newComment.trim()) return;
-    setError('');
-    try {
-      const res = await api.post(`/tasks/${id}/comments`, { body: newComment });
-      setComments((prev) => [...prev, res.data.comment]);
-      setNewComment('');
-    } catch (err) {
-      setError(getErrorMessage(err));
-    }
-  }
-
-  if (loading) return <div className="center">Загрузка…</div>;
-  if (error && !task) {
-    return (
-      <div className="page">
-        <div className="alert">{error}</div>
-        <Link to="/">← К списку заявок</Link>
-      </div>
-    );
-  }
-  if (!task) return null;
-
-  if (editing && isOwner) {
-    return (
-      <EditTaskForm
-        task={task}
-        executors={executors}
-        clients={clients}
-        onCancel={() => setEditing(false)}
-        onSaved={(updated) => {
-          setTask(updated);
-          setEditing(false);
-        }}
-      />
-    );
-  }
-
-  return (
-    <div className="page">
-      <Link to="/" className="muted">← К списку заявок</Link>
-      <div className="card">
-        <div className="detail-head">
-          <h1>{task.title}</h1>
-          <span className={`badge badge-priority-${task.priority}`}>
-            {PRIORITY_LABELS[task.priority]}
-          </span>
-        </div>
-
-        <p>{task.description || <span className="muted">Без описания</span>}</p>
-
-        <dl className="meta">
-          <div>
-            <dt>Статус</dt>
-            <dd>
-              {isExecutor && task.assignee_id === user?.id ? (
-                <select
-                  value={task.status}
-                  onChange={(e) => handleStatusChange(e.target.value as TaskStatus)}
-                >
-                  {(Object.keys(STATUS_LABELS) as TaskStatus[]).map((s) => (
-                    <option key={s} value={s}>{STATUS_LABELS[s]}</option>
-                  ))}
-                </select>
-              ) : (
-                <span className={`badge badge-${task.status}`}>{STATUS_LABELS[task.status]}</span>
-              )}
-            </dd>
-          </div>
-          <div>
-            <dt>Постановщик</dt>
-            <dd>{task.creator_name}</dd>
-          </div>
-          <div>
-            <dt>Исполнитель</dt>
-            <dd>{task.assignee_name || '—'}</dd>
-          </div>
-          <div>
-            <dt>Клиент</dt>
-            <dd>{task.client_name || '—'}</dd>
-          </div>
-        </dl>
-
-        {isOwner && (
-          <div className="detail-actions">
-            <button className="btn btn-ghost" onClick={() => setEditing(true)}>
-              Редактировать
-            </button>
-            <button className="btn btn-danger" onClick={handleDelete}>
-              Удалить
-            </button>
-          </div>
-        )}
-      </div>
-
-      <div className="card">
-        <h2>Комментарии</h2>
-        {error && <div className="alert">{error}</div>}
-        {comments.length === 0 ? (
-          <p className="muted">Комментариев пока нет.</p>
-        ) : (
-          <ul className="comments">
-            {comments.map((c) => (
-              <li key={c.id} className="comment">
-                <div className="comment-head">
-                  <strong>{c.user_name}</strong>
-                  <span className="muted">
-                    {ROLE_LABELS[c.user_role]} · {new Date(c.created_at).toLocaleString('ru-RU')}
-                  </span>
-                </div>
-                <div className="comment-body">{c.body}</div>
-              </li>
-            ))}
-          </ul>
-        )}
-
-        <form onSubmit={handleAddComment} className="comment-form">
-          <textarea
-            placeholder="Написать комментарий…"
-            value={newComment}
-            onChange={(e) => setNewComment(e.target.value)}
-          />
-          <button type="submit" className="btn btn-primary" disabled={!newComment.trim()}>
-            Отправить
-          </button>
-        </form>
-      </div>
-    </div>
-  );
-}
-
-interface EditFormProps {
-  task: Task;
-  executors: User[];
-  clients: User[];
-  onCancel: () => void;
-  onSaved: (task: Task) => void;
-}
-
-function EditTaskForm({ task, executors, clients, onCancel, onSaved }: EditFormProps) {
-  const [title, setTitle] = useState(task.title);
-  const [description, setDescription] = useState(task.description ?? '');
-  const [status, setStatus] = useState<TaskStatus>(task.status);
-  const [priority, setPriority] = useState<TaskPriority>(task.priority);
-  const [assigneeId, setAssigneeId] = useState(task.assignee_id ? String(task.assignee_id) : '');
-  const [clientId, setClientId] = useState(task.client_id ? String(task.client_id) : '');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const task = current.data?.task;
+  const staff = user?.role !== 'client';
+  const items = activity.data?.checklist ?? [];
 
-  async function handleSubmit(e: FormEvent) {
-    e.preventDefault();
-    setError('');
+  async function run(action: () => Promise<unknown>) {
     setBusy(true);
+    setError('');
     try {
-      const res = await api.patch(`/tasks/${task.id}`, {
-        title,
-        description: description || null,
-        status,
-        priority,
-        assignee_id: assigneeId ? Number(assigneeId) : null,
-        client_id: clientId ? Number(clientId) : null,
-      });
-      onSaved(res.data.task);
+      await action();
+      current.refresh();
+      comments.refresh();
+      activity.refresh();
     } catch (err) {
       setError(getErrorMessage(err));
+      activity.refresh();
+      current.refresh();
+    } finally {
       setBusy(false);
     }
   }
 
-  return (
-    <div className="page">
-      <form onSubmit={handleSubmit} className="card form">
-        <h1>Редактирование заявки</h1>
-        {error && <div className="alert">{error}</div>}
-        <label>
-          Название
-          <input value={title} onChange={(e) => setTitle(e.target.value)} required />
-        </label>
-        <label>
-          Описание
-          <textarea value={description} onChange={(e) => setDescription(e.target.value)} />
-        </label>
-        <label>
-          Статус
-          <select value={status} onChange={(e) => setStatus(e.target.value as TaskStatus)}>
-            {(Object.keys(STATUS_LABELS) as TaskStatus[]).map((s) => (
-              <option key={s} value={s}>{STATUS_LABELS[s]}</option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Приоритет
-          <select value={priority} onChange={(e) => setPriority(e.target.value as TaskPriority)}>
-            {(Object.keys(PRIORITY_LABELS) as TaskPriority[]).map((p) => (
-              <option key={p} value={p}>{PRIORITY_LABELS[p]}</option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Исполнитель
-          <select value={assigneeId} onChange={(e) => setAssigneeId(e.target.value)}>
-            <option value="">— Не назначен —</option>
-            {executors.map((ex) => (
-              <option key={ex.id} value={ex.id}>{ex.name}</option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Клиент
-          <select value={clientId} onChange={(e) => setClientId(e.target.value)}>
-            <option value="">— Без клиента —</option>
-            {clients.map((cl) => (
-              <option key={cl.id} value={cl.id}>{cl.name}</option>
-            ))}
-          </select>
-        </label>
-        <div className="modal-actions">
-          <button type="button" className="btn btn-ghost" onClick={onCancel} disabled={busy}>
-            Отмена
-          </button>
-          <button type="submit" className="btn btn-primary" disabled={busy}>
-            {busy ? 'Сохранение…' : 'Сохранить'}
-          </button>
-        </div>
-      </form>
+  function post(event: FormEvent<HTMLFormElement>, endpoint: string) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    void run(async () => {
+      await api.post(path + endpoint, endpoint === '/comments'
+        ? { body: data.get('body'), internal: data.has('internal') }
+        : { title: data.get('title') });
+      form.reset();
+    });
+  }
+
+  async function download(file: Attachment) {
+    const response = await api.get(path + '/files/' + file.id, { responseType: 'blob' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(response.data);
+    link.download = file.name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+
+  if (!task || current.error) return <div className="page"><Link to="/">К заявкам</Link>{current.error || 'Загрузка…'}</div>;
+  const failure = error || comments.error || activity.error;
+  return <div className="page">
+    <Link to="/">← Заявки</Link>
+    <div className="actions spread">
+      <h1>#{task.id} {task.title}</h1>
+      <span className={'badge badge-' + task.status}>{STATUS_LABELS[task.status]}</span>
     </div>
-  );
+    {failure && <div role="alert" className="alert">{failure}</div>}
+    {editing ? <TaskForm task={task} onCancel={() => setEditing(false)} onSave={() => {
+      setEditing(false);
+      current.refresh();
+      activity.refresh();
+    }} /> : <section className="card page">
+      <div className="fields">
+        <span>Клиент <strong>{task.customer_id && task.manages
+          ? <Link to={'/customers/' + task.customer_id}>{task.client_name}</Link> : task.client_name || '—'}</strong></span>
+        <span>Автор <strong>{task.creator_name}</strong></span>
+        <span>Исполнитель <strong>{task.assignee_name || 'Не назначен'}</strong></span>
+        <span>Срок <strong className={task.due_date && task.due_date < task.today && task.status !== 'done' ? 'overdue' : ''}>
+          {task.due_date?.split('-').reverse().join('.') || 'Без срока'}
+        </strong></span>
+        <span>Приоритет <strong>{PRIORITY_LABELS[task.priority]}</strong></span>
+        <span>Создана <strong>{new Date(task.created_at).toLocaleString('ru-RU')}</strong></span>
+      </div>
+      {task.description && <div className="comment-body">{task.description}</div>}
+      <div className="actions">
+        {task.allowed.map(status => <button key={status} className="btn btn-primary" disabled={busy}
+          onClick={() => run(() => api.patch(path, { status, version: task.version }))}>
+          {status === 'review' ? 'Передать на проверку' : status === 'done' ? 'Принять результат' :
+            status === 'in_progress' && task.status === 'review' ? 'Вернуть в работу' : STATUS_LABELS[status]}
+        </button>)}
+        {task.manages && <button className="btn btn-ghost" onClick={() => setEditing(true)}>Редактировать</button>}
+        {task.canDelete && <button className="btn btn-danger" disabled={busy} onClick={() => {
+          if (confirm('Удалить заявку вместе с файлами и комментариями?')) void run(async () => {
+            await api.delete(path);
+            navigate('/');
+          });
+        }}>Удалить</button>}
+      </div>
+    </section>}
+    <div className="detail-grid">
+      <div className="page">
+        <section className="card page">
+          <h2>Обсуждение</h2>
+          {comments.data?.comments.map(c => <div key={c.id} className={'comment ' + (c.internal ? 'internal' : '')}>
+            <div className="comment-head">{c.user_name} · {ROLE_LABELS[c.user_role]} · {new Date(c.created_at).toLocaleString('ru-RU')}</div>
+            {c.internal === 1 && <strong>Внутренняя заметка</strong>}
+            <div className="comment-body">{c.body}</div>
+          </div>)}
+          <form className="form-inline" onSubmit={event => post(event, '/comments')}>
+            <textarea name="body" placeholder="Напишите комментарий" aria-label="Комментарий" maxLength={10000} required />
+            <div className="actions spread">
+              {staff && <label className="radio"><input name="internal" type="checkbox" />Внутренняя заметка</label>}
+              <button className="btn btn-primary" disabled={busy}>Отправить</button>
+            </div>
+          </form>
+        </section>
+        <section className="card page">
+          <h2>История изменений</h2>
+          {activity.data?.events.map(event => <div className="history" key={event.id}>
+            <small className="muted">{new Date(event.created_at).toLocaleString('ru-RU')} · {event.user_name}</small>
+            <div className="comment-body">{eventText(event)}</div>
+          </div>)}
+        </section>
+      </div>
+      <div className="page">
+        <section className="card page">
+          <h2>Вложения</h2>
+          {activity.data?.files.map(file => <div key={file.id}>
+            <button className="file" onClick={() => run(() => download(file))}>{file.name}</button>
+            <div className="muted">{Math.ceil(file.size / 1024)} КБ · {file.user_name}</div>
+          </div>)}
+          <label>Прикрепить файл до 8 МБ
+            <input type="file" disabled={busy} onChange={event => {
+              const input = event.currentTarget;
+              const file = input.files?.[0];
+              if (file) void run(async () => {
+                await api.post(path + '/files', file, { params: { name: file.name }, headers: { 'Content-Type': 'application/octet-stream' } });
+                input.value = '';
+              });
+            }} />
+          </label>
+        </section>
+        {(staff || items.length > 0) && <section className="card page">
+          <h2>Чек-лист · {items.filter(item => item.checked).length} из {items.length}</h2>
+          {items.map(item => <div key={item.id} className="actions spread">
+            <label className="radio">
+              <input type="checkbox" checked={!!item.checked} disabled={busy || !staff}
+                onChange={e => {
+                  const checked = e.target.checked;
+                  activity.setData(data => data && {
+                    ...data,
+                    checklist: data.checklist.map(row => row.id === item.id ? { ...row, checked: Number(checked) } : row),
+                  });
+                  void run(() => api.patch(path + '/checklist/' + item.id, { checked }));
+                }} />
+              {item.title}
+            </label>
+            {task.manages && <button className="btn btn-ghost" aria-label={'Удалить ' + item.title} disabled={busy}
+              onClick={() => run(() => api.delete(path + '/checklist/' + item.id))}>×</button>}
+          </div>)}
+          {staff && <form className="form-inline" onSubmit={event => post(event, '/checklist')}>
+            <input name="title" placeholder="Новый пункт" maxLength={255} required />
+            <button className="btn btn-ghost" disabled={busy}>Добавить пункт</button>
+          </form>}
+        </section>}
+      </div>
+    </div>
+  </div>;
 }

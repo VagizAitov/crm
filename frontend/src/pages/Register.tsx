@@ -1,10 +1,12 @@
 import { useState, type FormEvent } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
 import { getErrorMessage } from '../api/errors';
 import type { Role } from '../types';
 
 export function Register() {
+  const [params] = useSearchParams();
+  const invitation = params.get('invite') || undefined;
   const { register } = useAuth();
   const navigate = useNavigate();
   const [name, setName] = useState('');
@@ -19,7 +21,7 @@ export function Register() {
     setError('');
     setBusy(true);
     try {
-      await register(name, email, password, role);
+      await register(name, email, password, invitation ? 'client' : role, invitation);
       navigate('/');
     } catch (err) {
       setError(getErrorMessage(err));
@@ -31,7 +33,8 @@ export function Register() {
   return (
     <div className="center">
       <form onSubmit={handleSubmit} className="card form">
-        <h1>Регистрация</h1>
+        <h1>{invitation ? 'Кабинет клиента' : 'Регистрация'}</h1>
+        {invitation && <p>Укажите email, который вы сообщили сотруднику.</p>}
         {error && <div className="alert">{error}</div>}
         <label>
           Имя
@@ -51,7 +54,7 @@ export function Register() {
             required
           />
         </label>
-        <fieldset className="roles">
+        {!invitation && <fieldset className="roles">
           <legend>Роль</legend>
           <label className="radio">
             <input
@@ -78,9 +81,9 @@ export function Register() {
               checked={role === 'client'}
               onChange={() => setRole('client')}
             />
-            Клиент (просмотр своих заявок)
+            Клиент (создание и просмотр своих заявок)
           </label>
-        </fieldset>
+        </fieldset>}
         <button type="submit" className="btn btn-primary" disabled={busy}>
           {busy ? 'Создание…' : 'Зарегистрироваться'}
         </button>

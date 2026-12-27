@@ -1,5 +1,6 @@
-// Создаёт базу и таблицы из schema.sql.
+// Создаёт базовую схему и применяет миграцию CRM 2.0.
 // Запуск: npm run init-db
+import { upgrade } from './upgrade.js';
 import mysql from 'mysql2/promise';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -21,7 +22,9 @@ async function main() {
     multipleStatements: true,
   });
 
-  await connection.query(sql);
+  const database = process.env.DB_NAME || 'crm';
+  await connection.query(sql.replaceAll(/\bcrm\b/g, mysql.escapeId(database)));
+  await upgrade(connection);
   await connection.end();
   console.log('База данных и таблицы успешно созданы.');
 }

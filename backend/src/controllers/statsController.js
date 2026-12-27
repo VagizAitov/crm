@@ -20,10 +20,14 @@ export async function getStats(req, res) {
       topExecutors,
       topCreators,
       tasksByClient,
+      workload,
     ] = await Promise.all([
       // KPI-показатели одним запросом.
       pool.query(`
         SELECT
+          (SELECT AVG(TIMESTAMPDIFF(SECOND,created_at,first_reply_at)) FROM tasks) AS reply_seconds,
+          (SELECT COUNT(*) FROM tasks WHERE status = 'done' AND due_date IS NOT NULL AND completed_at IS NOT NULL) AS timed,
+          (SELECT COUNT(*) FROM tasks WHERE status = 'done' AND DATE(completed_at) <= due_date) AS on_time,
           (SELECT COUNT(*) FROM tasks)                                        AS total_tasks,
           (SELECT COUNT(*) FROM tasks WHERE status = 'done')                  AS done_tasks,
           (SELECT COUNT(*) FROM tasks WHERE status = 'in_progress')           AS in_progress_tasks,
@@ -61,12 +65,11 @@ export async function getStats(req, res) {
         GROUP BY DATE(created_at) ORDER BY day
       `).then(([rows]) => rows),
 
-      // Выполнено заявок по дням — по логам перевода в статус «done».
+      // Повторное сохранение выполненной заявки не создаёт новый переход.
       pool.query(`
         SELECT DATE(created_at) AS day, COUNT(*) AS value
-        FROM action_logs
-        WHERE action = 'update_task'
-          AND JSON_UNQUOTE(JSON_EXTRACT(details, '$.status')) = 'done'
+        FROM task_events
+        WHERE kind = 'changed' AND JSON_UNQUOTE(JSON_EXTRACT(details, '$.status.to')) = 'done'
           AND created_at >= (CURDATE() - INTERVAL 29 DAY)
         GROUP BY DATE(created_at) ORDER BY day
       `).then(([rows]) => rows),
@@ -122,9 +125,14 @@ export async function getStats(req, res) {
       // Заявки по клиентам.
       pool.query(`
         SELECT u.name AS label, COUNT(*) AS value
-        FROM tasks t JOIN users u ON u.id = t.client_id
-        GROUP BY t.client_id, u.name
+        FROM tasks t JOIN customers u ON u.id = t.customer_id
+        GROUP BY t.customer_id, u.name
         ORDER BY value DESC LIMIT 8
+      `).then(([rows]) => rows),
+      pool.query(`
+        SELECT u.name AS label, COUNT(t.id) AS value
+        FROM users u LEFT JOIN tasks t ON t.assignee_id = u.id AND t.status <> 'done'
+        WHERE u.role = 'executor' GROUP BY u.id, u.name ORDER BY value DESC, u.name
       `).then(([rows]) => rows),
     ]);
 
@@ -136,6 +144,10 @@ export async function getStats(req, res) {
       rows.map((r) => ({ label: String(r.label), value: Number(r.value) }));
 
     res.json({
+      workload: normCat(workload),
+      replySeconds: totals.reply_seconds == null ? null : Math.round(totals.reply_seconds),
+      timed: Number(totals.timed),
+      onTime: Number(totals.on_time),
       totals: {
         totalTasks: Number(totals.total_tasks),
         doneTasks: Number(totals.done_tasks),

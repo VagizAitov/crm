@@ -2,7 +2,6 @@ import {
   useCallback,
   useEffect,
   useId,
-  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -14,22 +13,7 @@ import {
 // Временные ряды поддерживают зум колесом мыши и перетаскивание (пан),
 // у всех графиков при наведении показывается всплывающая подсказка.
 
-export interface Point {
-  label: string;
-  value: number;
-}
-
-// Палитра для категориальных графиков (донат, столбцы по категориям).
-export const PALETTE = [
-  '#3b6cf6',
-  '#2f855a',
-  '#c98a1f',
-  '#e5484d',
-  '#8b5cf6',
-  '#0ea5e9',
-  '#ec4899',
-  '#14b8a6',
-];
+import { PALETTE, type Point } from './chartData';
 
 const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
 
@@ -109,16 +93,20 @@ interface View {
 
 function useZoomPan(total: number, minCount = 2) {
   const [view, setView] = useState<View>({ start: 0, count: total });
+  const [previousTotal, setPreviousTotal] = useState(total);
+  if (previousTotal !== total) {
+    setPreviousTotal(total);
+    setView({ start: 0, count: total });
+  }
   const [dragging, setDragging] = useState(false);
   const viewRef = useRef(view);
-  viewRef.current = view;
+  useEffect(() => {
+    viewRef.current = view;
+  }, [view]);
   const dragRef = useRef<{ downX: number; downStart: number; width: number } | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
-  // Сброс окна при смене данных.
-  useEffect(() => {
-    setView({ start: 0, count: total });
-  }, [total]);
+
 
   const zoomAt = useCallback(
     (frac: number, deltaY: number) => {
@@ -440,7 +428,6 @@ export function DonutChart({ data }: { data: Point[] }) {
   const r = 60;
   const stroke = 26;
   const c = 2 * Math.PI * r;
-  let offset = 0;
 
   function moveTip(e: React.MouseEvent, i: number, frac: number) {
     const host = (e.currentTarget as SVGElement).closest('.donut-wrap') as HTMLElement;
@@ -461,6 +448,7 @@ export function DonutChart({ data }: { data: Point[] }) {
           {data.map((d, i) => {
             const frac = d.value / total;
             const dash = frac * c;
+            const offset = data.slice(0, i).reduce((sum, point) => sum + point.value, 0) * c / total;
             const seg = (
               <circle
                 key={i}
@@ -482,7 +470,6 @@ export function DonutChart({ data }: { data: Point[] }) {
                 <title>{`${d.label}: ${d.value} (${Math.round(frac * 100)}%)`}</title>
               </circle>
             );
-            offset += dash;
             return seg;
           })}
         </g>
@@ -513,24 +500,4 @@ export function DonutChart({ data }: { data: Point[] }) {
       <Tooltip tip={tip} />
     </div>
   );
-}
-
-// Хук: достраивает ряд по дням до непрерывной оси за N дней (заполняет нули).
-export function useDailySeries(raw: { day: string; value: number }[], days = 30): Point[] {
-  return useMemo(() => {
-    const map = new Map<string, number>();
-    for (const r of raw) map.set(r.day, r.value);
-    const out: Point[] = [];
-    const today = new Date();
-    for (let i = days - 1; i >= 0; i--) {
-      const d = new Date(today);
-      d.setDate(today.getDate() - i);
-      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
-        d.getDate()
-      ).padStart(2, '0')}`;
-      const label = `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}`;
-      out.push({ label, value: map.get(key) ?? 0 });
-    }
-    return out;
-  }, [raw, days]);
 }

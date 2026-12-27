@@ -1,241 +1,220 @@
 import { pool } from '../db.js';
-import { logAction } from '../middleware/logAction.js';
+import { check, endpoint, id, text, transaction } from '../http.js';
 
-const VALID_STATUSES = ['new', 'in_progress', 'done'];
-const VALID_PRIORITIES = ['low', 'medium', 'high'];
+const priorities = ['low', 'medium', 'high'];
+const transitions = {
+  new: ['in_progress', 'waiting'],
+  in_progress: ['waiting', 'review'],
+  waiting: ['in_progress', 'review'],
+  review: ['done', 'in_progress'],
+  done: ['in_progress'],
+};
 
-// Заявка со связанными именами постановщика, исполнителя и клиента.
-const SELECT_TASK = `
-  SELECT t.*,
-         c.name AS creator_name,
-         a.name AS assignee_name,
-         cl.name AS client_name
-  FROM tasks t
-  JOIN users c ON c.id = t.creator_id
+const select = `
+  SELECT t.*, c.name AS creator_name, a.name AS assignee_name,
+    b.name AS client_name, b.owner_id, b.company_id, b.user_id AS account_id,
+    c.role AS creator_role, NOW() AS server_time, CURDATE() AS today
+  FROM tasks t JOIN users c ON c.id = t.creator_id
   LEFT JOIN users a ON a.id = t.assignee_id
-  LEFT JOIN users cl ON cl.id = t.client_id
+  LEFT JOIN customers b ON b.id = t.customer_id
 `;
 
-// Имеет ли пользователь доступ к заявке (просмотр).
-function canView(task, user) {
-  if (user.role === 'admin') return true;
-  if (user.role === 'creator') return task.creator_id === user.id;
-  if (user.role === 'executor') return task.assignee_id === user.id;
-  if (user.role === 'client') return task.client_id === user.id;
-  return false;
-}
-
-// GET /api/tasks
-// admin видит все; creator — созданные им, executor — назначенные, client — где он клиент.
-export async function listTasks(req, res) {
-  try {
-    const { id, role } = req.user;
-    if (role === 'admin') {
-      const limit = Math.min(Number(req.query.limit) || 50, 100);
-      const beforeId = Number(req.query.beforeId) || null;
-      const params = [];
-      let whereSql = '';
-      if (beforeId) {
-        whereSql = 'WHERE t.id < ?';
-        params.push(beforeId);
-      }
-      // Берём limit + 1, чтобы понять, есть ли ещё записи дальше.
-      params.push(limit + 1);
-      const [rows] = await pool.query(
-        `${SELECT_TASK} ${whereSql} ORDER BY t.id DESC LIMIT ?`,
-        params
-      );
-      const hasMore = rows.length > limit;
-      const tasks = hasMore ? rows.slice(0, limit) : rows;
-      const nextCursor = hasMore ? tasks[tasks.length - 1].id : null;
-      return res.json({ tasks, hasMore, nextCursor });
-    }
-    const column =
-      role === 'executor' ? 't.assignee_id'
-      : role === 'client' ? 't.client_id'
-      : 't.creator_id';
-    const [rows] = await pool.query(
-      `${SELECT_TASK} WHERE ${column} = ? ORDER BY t.created_at DESC`,
-      [id]
-    );
-    res.json({ tasks: rows });
-  } catch (err) {
-    console.error('Ошибка получения заявок:', err.message);
-    res.status(500).json({ message: 'Внутренняя ошибка сервера' });
+export function scope(user) {
+  switch (user.role) {
+    case 'admin': return ['1=1', []];
+    case 'creator': return ["(t.creator_id = ? OR (c.role = 'client' AND (b.owner_id = ? OR b.owner_id IS NULL)))", [user.id, user.id]];
+    case 'executor': return ['t.assignee_id = ?', [user.id]];
+    case 'client': return ['b.user_id = ?', [user.id]];
+    default: return ['1=0', []];
   }
 }
 
-// GET /api/tasks/:id — одна заявка (с проверкой доступа по роли)
-export async function getTask(req, res) {
-  const taskId = Number(req.params.id);
-  try {
-    const [rows] = await pool.query(`${SELECT_TASK} WHERE t.id = ?`, [taskId]);
-    const task = rows[0];
-    if (!task) {
-      return res.status(404).json({ message: 'Заявка не найдена' });
+function present(task, user) {
+  const manages = user.role === 'admin' || user.role === 'creator';
+  let allowed = transitions[task.status] || [];
+  if (user.role === 'executor') allowed = allowed.filter(status => status !== 'done' && task.status !== 'done');
+  if (user.role === 'client') allowed = task.status === 'review' ? ['done', 'in_progress'] : [];
+  if (user.role === 'admin' && task.status !== 'done' && !allowed.includes('done')) allowed = [...allowed, 'done'];
+  const { account_id, owner_id, creator_role, server_time, ...data } = task;
+  return {
+    ...data, allowed, manages,
+    canDelete: user.role === 'admin' || (user.role === 'creator' && task.creator_id === user.id),
+  };
+}
+
+export async function findTasks(user, filters = {}) {
+  const [condition, params] = scope(user);
+  const where = [condition];
+  for (const [field, column] of Object.entries({
+    customer_id: 't.customer_id', company_id: 'b.company_id', status: 't.status',
+    priority: 't.priority', beforeId: 't.id',
+  })) {
+    if (!filters[field]) continue;
+    where.push(column + (field === 'beforeId' ? ' < ?' : ' = ?'));
+    params.push(field === 'status' || field === 'priority' ? text(filters[field], 30) : id(filters[field]));
+  }
+  if (filters.q) {
+    const term = text(filters.q, 255)?.replace(/^#/, '') || '';
+    where.push('(CAST(t.id AS CHAR) = ? OR LOCATE(?, t.title) > 0 OR LOCATE(?, b.name) > 0)');
+    params.push(term, term, term);
+  }
+  if (filters.due_date) {
+    where.push('t.due_date = ?');
+    params.push(date(filters.due_date));
+  }
+  const queues = {
+    today: 't.due_date = CURDATE()', overdue: 't.due_date < CURDATE()', unassigned: 't.assignee_id IS NULL',
+  };
+  if (Object.hasOwn(queues, filters.queue)) where.push("t.status <> 'done'", queues[filters.queue]);
+  const limit = filters.limit ? Math.min(id(filters.limit), 100) : null;
+  const [rows] = await pool.query(select + ' WHERE ' + where.join(' AND ') + ' ORDER BY t.id DESC' +
+    (limit ? ' LIMIT ' + (limit + 1) : ''), params);
+  return rows.map(task => present(task, user));
+}
+
+export const listTasks = endpoint(async (req, res) => {
+  const filters = { ...req.query };
+  if (req.user.role === 'admin' && !filters.all) filters.limit ||= 50;
+  const tasks = await findTasks(req.user, filters);
+  const hasMore = !!filters.limit && tasks.length > Math.min(id(filters.limit), 100);
+  if (hasMore) tasks.pop();
+  res.json({ tasks, hasMore, nextCursor: hasMore ? tasks.at(-1).id : null });
+});
+
+export async function loadTask(db, user, key, lock = false) {
+  const [condition, params] = scope(user);
+  const [[task]] = await db.query(select + ' WHERE t.id = ? AND ' + condition + (lock ? ' FOR UPDATE' : ''), [id(key), ...params]);
+  check(task, 'Заявка недоступна', 403);
+  return task;
+}
+
+export const getTask = endpoint(async (req, res) => {
+  const task = await loadTask(pool, req.user, req.params.id);
+  res.json({ task: present(task, req.user) });
+});
+
+function date(value) {
+  if (!value) return null;
+  const parsed = new Date(value);
+  check(typeof value === 'string' && /^\d{4}-\d\d-\d\d$/.test(value) && value >= '1000-01-01' &&
+    !isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value, 'Некорректный срок');
+  return value;
+}
+
+async function fields(db, user, input, task) {
+  const data = {};
+  if (!task || 'title' in input) data.title = text(input.title, 255, true);
+  if ('description' in input) data.description = text(input.description, 20000);
+  if (user.role === 'client') {
+    const [[customer]] = await db.query('SELECT id FROM customers WHERE user_id = ? FOR UPDATE', [user.id]);
+    check(customer, 'Профиль клиента не найден');
+    data.customer_id = customer.id;
+    data.client_id = user.id;
+    return data;
+  }
+  if ('due_date' in input) data.due_date = date(input.due_date);
+  if ('priority' in input) {
+    check(priorities.includes(input.priority), 'Некорректный приоритет');
+    data.priority = input.priority;
+  }
+  if ('assignee_id' in input) {
+    data.assignee_id = id(input.assignee_id);
+    if (data.assignee_id) {
+      const [[executor]] = await db.query("SELECT id FROM users WHERE id = ? AND role = 'executor'", [data.assignee_id]);
+      check(executor, 'Исполнитель не найден');
     }
-    if (!canView(task, req.user)) {
-      return res.status(403).json({ message: 'Нет доступа к этой заявке' });
+  }
+  if ('customer_id' in input || 'client_id' in input) {
+    const byAccount = !('customer_id' in input);
+    const key = id(byAccount ? input.client_id : input.customer_id);
+    const [[customer]] = await db.query('SELECT id, user_id FROM customers WHERE ' +
+      (byAccount ? 'user_id' : 'id') + ' = ? FOR UPDATE', [key]);
+    check(!key || customer, 'Клиент не найден');
+    check(task?.creator_role !== 'client' || customer?.user_id === task.creator_id, 'Нельзя сменить автора обращения');
+    data.customer_id = customer?.id ?? null;
+    data.client_id = customer?.user_id ?? null;
+  }
+  return data;
+}
+
+export async function record(db, task, user, kind, details, internal = false, message = null) {
+  await db.query('INSERT INTO task_events (task_id, user_id, kind, details, internal) VALUES (?, ?, ?, ?, ?)',
+    [task.id, user.id, kind, JSON.stringify(details), internal]);
+  const action = kind === 'created' ? 'create_task' : kind === 'comment' ? 'add_comment' : 'update_task';
+  await db.query("INSERT INTO action_logs (user_id, action, entity, entity_id, details) VALUES (?, ?, 'task', ?, ?)",
+    [user.id, action, task.id, JSON.stringify({ kind, ...details })]);
+  if (!message) return;
+  const recipients = new Set([task.creator_id, task.assignee_id]);
+  if (!internal) recipients.add(task.account_id);
+  if (task.creator_role === 'client') {
+    recipients.delete(task.creator_id);
+    if (task.owner_id) recipients.add(task.owner_id);
+    else {
+      const [staff] = await db.query("SELECT id FROM users WHERE role IN ('creator','admin')");
+      staff.forEach(person => recipients.add(person.id));
     }
-    res.json({ task });
-  } catch (err) {
-    console.error('Ошибка получения заявки:', err.message);
-    res.status(500).json({ message: 'Внутренняя ошибка сервера' });
+  }
+  recipients.delete(user.id);
+  for (const recipient of recipients) {
+    const notice = recipient === task.assignee_id && (kind === 'created' || details.assignee_id)
+      ? 'Вам назначена заявка' : message;
+    if (recipient) await db.query('INSERT INTO notifications (user_id, task_id, message) VALUES (?, ?, ?)',
+      [recipient, task.id, notice]);
   }
 }
 
-// Проверяет, что указанный пользователь существует и имеет нужную роль.
-async function userHasRole(userId, role) {
-  const [rows] = await pool.query('SELECT id FROM users WHERE id = ? AND role = ?', [userId, role]);
-  return rows.length > 0;
-}
+export const createTask = endpoint(async (req, res) => {
+  const task = await transaction(async db => {
+    const data = await fields(db, req.user, req.body || {});
+    const [result] = await db.query('INSERT INTO tasks SET ?', [{ ...data, creator_id: req.user.id }]);
+    const created = await loadTask(db, req.user, result.insertId);
+    await record(db, created, req.user, 'created', { title: created.title }, false, 'Новая заявка');
+    return present(created, req.user);
+  });
+  res.status(201).json({ task });
+});
 
-// POST /api/tasks — только постановщик
-export async function createTask(req, res) {
-  const { title, description, assignee_id, client_id, priority } = req.body || {};
-
-  if (!title || !title.trim()) {
-    return res.status(400).json({ message: 'Укажите название заявки' });
-  }
-  if (priority && !VALID_PRIORITIES.includes(priority)) {
-    return res.status(400).json({ message: 'Некорректный приоритет' });
-  }
-
-  try {
-    let assigneeId = null;
-    if (assignee_id) {
-      if (!(await userHasRole(assignee_id, 'executor'))) {
-        return res.status(400).json({ message: 'Указанный исполнитель не найден' });
-      }
-      assigneeId = assignee_id;
+export const updateTask = endpoint(async (req, res) => {
+  const task = await transaction(async db => {
+    const current = await loadTask(db, req.user, req.params.id, true);
+    const view = present(current, req.user);
+    const input = req.body || {};
+    check(input.version == null || input.version === current.version, 'Заявка изменилась. Обновите страницу', 409);
+    const data = view.manages ? await fields(db, req.user, input, current) : {};
+    if (!view.manages) {
+      check(Object.keys(input).every(key => ['status', 'version'].includes(key)), 'Можно изменить только статус', 403);
     }
-
-    let clientId = null;
-    if (client_id) {
-      if (!(await userHasRole(client_id, 'client'))) {
-        return res.status(400).json({ message: 'Указанный клиент не найден' });
-      }
-      clientId = client_id;
+    if ('status' in input && input.status !== current.status) {
+      check(view.allowed.includes(input.status), 'Этот переход недоступен', 403);
+      data.status = input.status;
+      data.completed_at = input.status === 'done' ? current.server_time : null;
     }
-
-    const [result] = await pool.query(
-      'INSERT INTO tasks (title, description, priority, creator_id, assignee_id, client_id) VALUES (?, ?, ?, ?, ?, ?)',
-      [title.trim(), description || null, priority || 'medium', req.user.id, assigneeId, clientId]
-    );
-
-    await logAction({
-      userId: req.user.id,
-      action: 'create_task',
-      entity: 'task',
-      entityId: result.insertId,
-      details: { title: title.trim(), assignee_id: assigneeId, client_id: clientId, priority: priority || 'medium' },
-    });
-
-    const [rows] = await pool.query(`${SELECT_TASK} WHERE t.id = ?`, [result.insertId]);
-    res.status(201).json({ task: rows[0] });
-  } catch (err) {
-    console.error('Ошибка создания заявки:', err.message);
-    res.status(500).json({ message: 'Внутренняя ошибка сервера' });
-  }
-}
-
-// PATCH /api/tasks/:id
-// Постановщик может менять всё; исполнитель — только статус своей заявки. Клиент — ничего.
-export async function updateTask(req, res) {
-  const taskId = Number(req.params.id);
-  const { title, description, status, assignee_id, client_id, priority } = req.body || {};
-
-  try {
-    const [rows] = await pool.query('SELECT * FROM tasks WHERE id = ?', [taskId]);
-    const task = rows[0];
-    if (!task) {
-      return res.status(404).json({ message: 'Заявка не найдена' });
+    const changes = {};
+    for (const [key, value] of Object.entries(data)) {
+      if (value === current[key]) delete data[key];
+      else if (!['completed_at', 'client_id'].includes(key)) changes[key] = { from: current[key], to: value };
     }
+    if (!Object.keys(data).length) return view;
+    check(!('customer_id' in data && current.account_id), 'Заявка уже связана с личным кабинетом клиента', 409);
+    await db.query('UPDATE tasks SET ?, version = version + 1 WHERE id = ?', [data, current.id]);
+    const updated = await loadTask(db, req.user, current.id);
+    if (changes.assignee_id) changes.assignee_id = { from: current.assignee_name, to: updated.assignee_name };
+    if (changes.customer_id) changes.customer_id = { from: current.client_name, to: updated.client_name };
+    if (changes.description) changes.description = { from: null, to: null };
+    await record(db, updated, req.user, 'changed', changes, false, changes.assignee_id && updated.assignee_id
+      ? 'Изменён исполнитель' : changes.status ? 'Изменён статус' : 'Изменена заявка');
+    return present(updated, req.user);
+  });
+  res.json({ task });
+});
 
-    const { id: userId, role } = req.user;
-
-    if (role === 'executor') {
-      // Исполнитель может менять только статус и только у своей заявки.
-      if (task.assignee_id !== userId) {
-        return res.status(403).json({ message: 'Это не ваша заявка' });
-      }
-      if (!status || !VALID_STATUSES.includes(status)) {
-        return res.status(400).json({ message: 'Укажите корректный статус' });
-      }
-      await pool.query('UPDATE tasks SET status = ? WHERE id = ?', [status, taskId]);
-    } else if (role === 'creator' || role === 'admin') {
-      // Постановщик управляет только своими заявками; администратор — любыми.
-      if (role === 'creator' && task.creator_id !== userId) {
-        return res.status(403).json({ message: 'Это не ваша заявка' });
-      }
-      if (status && !VALID_STATUSES.includes(status)) {
-        return res.status(400).json({ message: 'Некорректный статус' });
-      }
-      if (priority && !VALID_PRIORITIES.includes(priority)) {
-        return res.status(400).json({ message: 'Некорректный приоритет' });
-      }
-      if (assignee_id && !(await userHasRole(assignee_id, 'executor'))) {
-        return res.status(400).json({ message: 'Указанный исполнитель не найден' });
-      }
-      if (client_id && !(await userHasRole(client_id, 'client'))) {
-        return res.status(400).json({ message: 'Указанный клиент не найден' });
-      }
-      await pool.query(
-        `UPDATE tasks SET
-           title = COALESCE(?, title),
-           description = COALESCE(?, description),
-           status = COALESCE(?, status),
-           priority = COALESCE(?, priority),
-           assignee_id = COALESCE(?, assignee_id),
-           client_id = COALESCE(?, client_id)
-         WHERE id = ?`,
-        [title ?? null, description ?? null, status ?? null, priority ?? null,
-         assignee_id ?? null, client_id ?? null, taskId]
-      );
-    } else {
-      // Клиент и прочие роли изменять заявку не могут.
-      return res.status(403).json({ message: 'Недостаточно прав для изменения заявки' });
-    }
-
-    await logAction({
-      userId,
-      action: 'update_task',
-      entity: 'task',
-      entityId: taskId,
-      details: { status, assignee_id, client_id, priority, title },
-    });
-
-    const [updated] = await pool.query(`${SELECT_TASK} WHERE t.id = ?`, [taskId]);
-    res.json({ task: updated[0] });
-  } catch (err) {
-    console.error('Ошибка обновления заявки:', err.message);
-    res.status(500).json({ message: 'Внутренняя ошибка сервера' });
-  }
-}
-
-// DELETE /api/tasks/:id — постановщик удаляет свою заявку, администратор — любую
-export async function deleteTask(req, res) {
-  const taskId = Number(req.params.id);
-
-  try {
-    const [rows] = await pool.query('SELECT * FROM tasks WHERE id = ?', [taskId]);
-    const task = rows[0];
-    if (!task) {
-      return res.status(404).json({ message: 'Заявка не найдена' });
-    }
-    if (req.user.role !== 'admin' && task.creator_id !== req.user.id) {
-      return res.status(403).json({ message: 'Это не ваша заявка' });
-    }
-
-    await pool.query('DELETE FROM tasks WHERE id = ?', [taskId]);
-    await logAction({ userId: req.user.id, action: 'delete_task', entity: 'task', entityId: taskId });
-
-    res.json({ ok: true });
-  } catch (err) {
-    console.error('Ошибка удаления заявки:', err.message);
-    res.status(500).json({ message: 'Внутренняя ошибка сервера' });
-  }
-}
-
-// Экспорт для переиспользования в контроллере комментариев.
-export { canView };
+export const deleteTask = endpoint(async (req, res) => {
+  await transaction(async db => {
+    const task = await loadTask(db, req.user, req.params.id, true);
+    check(present(task, req.user).canDelete, 'Недостаточно прав', 403);
+    await db.query('DELETE FROM tasks WHERE id = ?', [task.id]);
+    await db.query("INSERT INTO action_logs (user_id, action, entity, entity_id) VALUES (?, 'delete_task', 'task', ?)",
+      [req.user.id, task.id]);
+  });
+  res.json({ ok: true });
+});
